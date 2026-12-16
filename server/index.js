@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import setupRoutes from './routes/setupRoutes.js';
+import rosterRoutes from './routes/rosterRoutes.js';
 
 dotenv.config();
 
@@ -36,6 +37,7 @@ app.get('/api/health', (req, res) => {
 });
 
 app.use('/api/setup', setupRoutes);
+app.use('/api/rosters', rosterRoutes);
 
 mongoose
   .connect(process.env.MONGO_URI)
