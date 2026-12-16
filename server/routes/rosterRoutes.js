@@ -16,14 +16,16 @@ const router = express.Router();
 
 async function loadContextAndValidate(month, rosterDoc) {
   const prevMonthStr = getPreviousMonthStr(month);
-  const [employees, brands, brandProcesses, holidays, leaves, prevRoster] = await Promise.all([
-    Employee.find().populate('pod', 'name'),
-    Brand.find(),
-    BrandProcess.find().populate('brand', 'name'),
-    Holiday.find(),
-    Leave.find({ approved: true }),
-    Roster.findOne({ month: prevMonthStr }),
-  ]);
+  const [employees, brands, brandProcesses, assignments, holidays, leaves, prevRoster] =
+    await Promise.all([
+      Employee.find().populate('pod', 'name'),
+      Brand.find(),
+      BrandProcess.find().populate('brand', 'name'),
+      Assignment.find(),
+      Holiday.find(),
+      Leave.find({ approved: true }),
+      Roster.findOne({ month: prevMonthStr }),
+    ]);
 
   const validation = validateRoster({
     month,
@@ -31,6 +33,7 @@ async function loadContextAndValidate(month, rosterDoc) {
     employees,
     brands,
     brandProcesses,
+    assignments,
     holidays,
     leaves,
     prevMonthEntries: prevRoster ? prevRoster.entries : [],
@@ -38,6 +41,7 @@ async function loadContextAndValidate(month, rosterDoc) {
 
   return { employees, brands, brandProcesses, holidays, leaves, validation };
 }
+
 
 // Generate or regenerate roster for a month ('YYYY-MM')
 router.post('/generate', async (req, res) => {
@@ -81,9 +85,9 @@ router.post('/generate', async (req, res) => {
     }
 
     const roster = await Roster.findOneAndUpdate(
-      { month },
-      { month, status: 'draft', entries },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+  { month },
+  { month, status: 'draft', podReviewed: false, entries },
+  { upsert: true, new: true, setDefaultsOnInsert: true }
     );
 
     const { validation } = await loadContextAndValidate(month, roster);
@@ -150,19 +154,20 @@ router.patch('/:month/entry', async (req, res) => {
 });
 
 // Publish or unpublish a roster
-router.post('/:month/publish', async (req, res) => {
+// Toggle Pod Lead review sign-off
+router.post('/:month/pod-review', async (req, res) => {
   try {
     const { month } = req.params;
-    const { status = 'published' } = req.body;
+    const { podReviewed = true } = req.body;
     const roster = await Roster.findOneAndUpdate(
       { month },
-      { status },
+      { podReviewed },
       { new: true }
     );
     if (!roster) {
       return res.status(404).json({ error: `No roster found for ${month}` });
     }
-    res.json({ success: true, month: roster.month, status: roster.status });
+    res.json({ success: true, month: roster.month, podReviewed: roster.podReviewed });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

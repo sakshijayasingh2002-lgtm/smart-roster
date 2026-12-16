@@ -16,10 +16,22 @@ function buildMonthDays(monthStr) {
 }
 
 export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
-  const { pods = [], employees = [], brandProcesses = [], assignments = [], holidays = [] } = data;
+  const {
+    pods = [],
+    employees = [],
+    brands = [],
+    brandProcesses = [],
+    assignments = [],
+    holidays = [],
+  } = data;
 
   const [month, setMonth] = useState('2026-12');
+  // 5 Stakeholder View Filters: Company (all), Pod, Brand, Process, Employee
   const [podFilter, setPodFilter] = useState('all');
+  const [brandFilter, setBrandFilter] = useState('all');
+  const [processFilter, setProcessFilter] = useState('all');
+  const [employeeFilter, setEmployeeFilter] = useState('all');
+
   const [preserveLocked, setPreserveLocked] = useState(true);
   const [roster, setRoster] = useState(null);
   const [validation, setValidation] = useState(null);
@@ -27,7 +39,7 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
   const [showInfoWarnings, setShowInfoWarnings] = useState(false);
 
   // Cell editor modal state
-  const [editingCell, setEditingCell] = useState(null); // { emp, date, status, brandProcessesCovered, locked }
+  const [editingCell, setEditingCell] = useState(null);
 
   const days = useMemo(() => buildMonthDays(month), [month]);
   const holidayMap = useMemo(
@@ -40,7 +52,11 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
     [brandProcesses]
   );
 
-  // Load existing roster whenever month changes
+  const uniqueProcessNames = useMemo(
+    () => [...new Set(brandProcesses.map((bp) => bp.process))],
+    [brandProcesses]
+  );
+
   useEffect(() => {
     let ignore = false;
     async function fetchRoster() {
@@ -102,6 +118,35 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
     }
   }
 
+  async function handleTogglePodReview() {
+    if (!roster) return;
+    const nextReview = !roster.podReviewed;
+    setBusy(true);
+    try {
+      await apiFetch(`/api/rosters/${month}/pod-review`, {
+        method: 'POST',
+        body: JSON.stringify({ podReviewed: nextReview }),
+      });
+      setRoster({ ...roster, podReviewed: nextReview });
+      onNotify(nextReview ? 'Marked as Pod Lead Reviewed' : 'Pod Lead review cleared');
+    } catch (err) {
+      onNotify(err.message, true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Index entries by `${empId}_${date}`
+  const entryLookup = useMemo(() => {
+    const map = new Map();
+    if (roster?.entries) {
+      for (const e of roster.entries) {
+        map.set(`${e.employee}_${e.date}`, e);
+      }
+    }
+    return map;
+  }, [roster]);
+
   function openCellEditor(emp, date) {
     const entry = entryLookup.get(`${emp._id}_${date}`) || {
       employee: emp._id,
@@ -159,18 +204,41 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
     }
   }
 
-  // Index entries by `${empId}_${date}`
-  const entryLookup = useMemo(() => {
-    const map = new Map();
-    if (roster?.entries) {
-      for (const e of roster.entries) {
-        map.set(`${e.employee}_${e.date}`, e);
-      }
+  // One-click backup assignment from the Plain-English Conflict Recommendation panel
+  async function handleApplyBackupRecommendation(candidateEmpId, date, brandProcessId) {
+    if (!roster) return;
+    const existing = entryLookup.get(`${candidateEmpId}_${date}`);
+    const currentBps = existing?.status === 'work' ? [...(existing.brandProcessesCovered || [])] : [];
+    if (!currentBps.includes(brandProcessId)) {
+      currentBps.push(brandProcessId);
     }
-    return map;
-  }, [roster]);
 
-  // Index error cells by `${empId}_${date}`
+    setBusy(true);
+    try {
+      const res = await apiFetch(`/api/rosters/${month}/entry`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          employeeId: candidateEmpId,
+          date,
+          status: 'work',
+          brandProcessesCovered: currentBps,
+          locked: true,
+        }),
+      });
+
+      const updatedEntries = roster.entries.map((e) =>
+        e.employee === candidateEmpId && e.date === date ? res.entry : e
+      );
+      setRoster({ ...roster, entries: updatedEntries });
+      setValidation(res.validation);
+      onNotify('Backup assigned & locked!');
+    } catch (err) {
+      onNotify(err.message, true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const errorCells = useMemo(() => {
     const set = new Set();
     if (validation?.warnings) {
@@ -183,13 +251,41 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
     return set;
   }, [validation]);
 
+  // Filter BrandProcesses for Brand-wise / Process-wise views
+  const visibleBrandProcesses = useMemo(() => {
+    return brandProcesses.filter((bp) => {
+      if (brandFilter !== 'all' && bp.brand?._id !== brandFilter) return false;
+      if (processFilter !== 'all' && bp.process !== processFilter) return false;
+      return true;
+    });
+  }, [brandProcesses, brandFilter, processFilter]);
+
+  // Filter Employees across all 5 stakeholder views
   const visibleEmployees = useMemo(() => {
+    const allowedBpIds = new Set(visibleBrandProcesses.map((bp) => bp._id));
+    const hasBpFilter = brandFilter !== 'all' || processFilter !== 'all';
+
     return employees.filter((e) => {
       if (e.active === false) return false;
       if (podFilter !== 'all' && e.pod?._id !== podFilter) return false;
+      if (employeeFilter !== 'all' && e._id !== employeeFilter) return false;
+
+      if (hasBpFilter) {
+        const assignedToFilteredBp = assignments.some(
+          (a) => a.employee?._id === e._id && allowedBpIds.has(a.brandProcess?._id)
+        );
+        if (!assignedToFilteredBp) return false;
+      }
       return true;
     });
-  }, [employees, podFilter]);
+  }, [employees, podFilter, employeeFilter, brandFilter, processFilter, visibleBrandProcesses, assignments]);
+
+  function resetAllFilters() {
+    setPodFilter('all');
+    setBrandFilter('all');
+    setProcessFilter('all');
+    setEmployeeFilter('all');
+  }
 
   function handleExportCsv() {
     if (!roster) return;
@@ -231,9 +327,56 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
       : validation.warnings.filter((w) => w.severity === 'error');
   }, [validation, showInfoWarnings]);
 
+  const activeViewLabel = useMemo(() => {
+    const parts = [];
+    if (podFilter !== 'all') parts.push(`Pod: ${pods.find((p) => p._id === podFilter)?.name}`);
+    if (brandFilter !== 'all') parts.push(`Brand: ${brands.find((b) => b._id === brandFilter)?.name}`);
+    if (processFilter !== 'all') parts.push(`Process: ${processFilter}`);
+    if (employeeFilter !== 'all') parts.push(`Employee: ${employees.find((e) => e._id === employeeFilter)?.name}`);
+    return parts.length > 0 ? parts.join(' · ') : 'Company-Wide View (All Pods, Brands & Staff)';
+  }, [podFilter, brandFilter, processFilter, employeeFilter, pods, brands, employees]);
+
+  const fairnessStats = useMemo(() => {
+    if (!roster?.entries || visibleEmployees.length === 0) return null;
+    let totalWork = 0;
+    let totalOff = 0;
+    let preferredOpportunities = 0;
+    let preferredHonored = 0;
+    let holidayShiftsCovered = 0;
+
+    for (const emp of visibleEmployees) {
+      for (const d of days) {
+        const cell = entryLookup.get(`${emp._id}_${d.date}`);
+        if (!cell) continue;
+        if (cell.status === 'work') {
+          totalWork++;
+          if (holidayMap.has(d.date)) holidayShiftsCovered++;
+        } else if (cell.status === 'off') {
+          totalOff++;
+        }
+
+        if (emp.preferredOffDay !== null && emp.preferredOffDay === d.dow && !holidayMap.has(d.date)) {
+          preferredOpportunities++;
+          if (cell.status !== 'work') preferredHonored++;
+        }
+      }
+    }
+
+    const count = visibleEmployees.length;
+    return {
+      avgWork: (totalWork / count).toFixed(1),
+      avgOff: (totalOff / count).toFixed(1),
+      prefSatisfaction:
+        preferredOpportunities > 0
+          ? Math.round((preferredHonored / preferredOpportunities) * 100)
+          : 100,
+      holidayShiftsCovered,
+    };
+  }, [roster, visibleEmployees, days, entryLookup, holidayMap]);
+
   return (
     <div>
-      {/* Top Action & Filter Bar */}
+      {/* Top Action & Stakeholder View Filter Bar */}
       <div className="card">
         <div
           style={{
@@ -242,6 +385,7 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
             justifyContent: 'space-between',
             alignItems: 'flex-end',
             gap: '1rem',
+            marginBottom: '0.85rem',
           }}
         >
           <div className="form-row" style={{ marginBottom: 0 }}>
@@ -255,33 +399,44 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
             </div>
 
             <div className="form-group">
-              <label>Filter by Pod</label>
+              <label>Pod View</label>
               <select value={podFilter} onChange={(e) => setPodFilter(e.target.value)}>
-                <option value="all">All Pods ({employees.length})</option>
+                <option value="all">All Pods ({pods.length})</option>
                 {pods.map((p) => (
                   <option key={p._id} value={p._id}>{p.name}</option>
                 ))}
               </select>
             </div>
 
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                fontSize: '0.82rem',
-                color: '#334155',
-                paddingBottom: '0.45rem',
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={preserveLocked}
-                onChange={(e) => setPreserveLocked(e.target.checked)}
-              />
-              Preserve locked cells on regenerate
-            </label>
+            <div className="form-group">
+              <label>Brand View</label>
+              <select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)}>
+                <option value="all">All Brands ({brands.length})</option>
+                {brands.map((b) => (
+                  <option key={b._id} value={b._id}>{b.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="form-group">
+              <label>Process View</label>
+              <select value={processFilter} onChange={(e) => setProcessFilter(e.target.value)}>
+                <option value="all">All Processes</option>
+                {uniqueProcessNames.map((proc) => (
+                  <option key={proc} value={proc}>{proc}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="form-group">
+              <label>Employee View</label>
+              <select value={employeeFilter} onChange={(e) => setEmployeeFilter(e.target.value)}>
+                <option value="all">All Employees ({employees.length})</option>
+                {employees.map((emp) => (
+                  <option key={emp._id} value={emp._id}>{emp.name}</option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
@@ -305,9 +460,85 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
             )}
           </div>
         </div>
+
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            paddingTop: '0.65rem',
+            borderTop: '1px solid #e2e8f0',
+            fontSize: '0.82rem',
+            color: '#475569',
+            gap: '0.5rem',
+          }}
+        >
+          <div>
+            <strong>Active View:</strong> {activeViewLabel} ({visibleEmployees.length} staff shown)
+            {(podFilter !== 'all' || brandFilter !== 'all' || processFilter !== 'all' || employeeFilter !== 'all') && (
+              <button
+                className="btn btn-secondary"
+                style={{ marginLeft: '0.6rem', padding: '0.2rem 0.55rem', fontSize: '0.75rem' }}
+                onClick={resetAllFilters}
+              >
+                Reset Filters
+              </button>
+            )}
+          </div>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={preserveLocked}
+              onChange={(e) => setPreserveLocked(e.target.checked)}
+            />
+            Preserve locked cells on regenerate
+          </label>
+        </div>
       </div>
 
-      {/* Live Validation & Conflict Panel */}
+      {/* Fairness & Pod Lead Sign-Off Summary Bar */}
+      {roster && fairnessStats && (
+        <div
+          className="card"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '1rem',
+            background: '#f8fafc',
+          }}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.5rem', fontSize: '0.85rem' }}>
+            <div>
+              <div style={{ color: '#64748b', fontSize: '0.74rem', fontWeight: 600 }}>AVG WORK / OFF</div>
+              <strong>{fairnessStats.avgWork}d work · {fairnessStats.avgOff}d off</strong>
+            </div>
+            <div>
+              <div style={{ color: '#64748b', fontSize: '0.74rem', fontWeight: 600 }}>PREFERRED OFF MET</div>
+              <strong>{fairnessStats.prefSatisfaction}%</strong>
+            </div>
+            <div>
+              <div style={{ color: '#64748b', fontSize: '0.74rem', fontWeight: 600 }}>HOLIDAY SHIFTS COVERED</div>
+              <strong>{fairnessStats.holidayShiftsCovered} shift(s)</strong>
+            </div>
+            <div>
+              <div style={{ color: '#64748b', fontSize: '0.74rem', fontWeight: 600 }}>APPROVAL STAGE</div>
+              <span className={`badge ${roster.podReviewed ? 'badge-blue' : 'badge-gray'}`}>
+                {roster.podReviewed ? 'Pod Lead Approved' : 'Pending Pod Review'}
+              </span>
+            </div>
+          </div>
+
+          <button className="btn btn-secondary" disabled={busy} onClick={handleTogglePodReview}>
+            {roster.podReviewed ? 'Undo Pod Lead Sign-Off' : 'Mark Pod Lead Reviewed'}
+          </button>
+        </div>
+      )}
+
+      {/* Live Validation & Plain-English Conflict / Impact Panel */}
       {validation && (
         <div
           className="card"
@@ -352,19 +583,49 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
           </div>
 
           {displayedWarnings.length > 0 && (
-            <ul style={{ marginTop: '0.75rem', paddingLeft: '1.25rem', fontSize: '0.84rem' }}>
+            <div style={{ marginTop: '0.85rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
               {displayedWarnings.map((w, idx) => (
-                <li
+                <div
                   key={idx}
                   style={{
-                    color: w.severity === 'error' ? '#991b1b' : '#475569',
-                    marginBottom: '0.25rem',
+                    padding: '0.65rem 0.85rem',
+                    borderRadius: '8px',
+                    background: w.severity === 'error' ? '#fef2f2' : '#f8fafc',
+                    border: `1px solid ${w.severity === 'error' ? '#fecaca' : '#e2e8f0'}`,
+                    fontSize: '0.84rem',
                   }}
                 >
-                  <strong>[{w.type}]</strong> {w.message}
-                </li>
+                  <div style={{ fontWeight: 700, color: w.severity === 'error' ? '#991b1b' : '#334155' }}>
+                    [{w.type}] {w.message}
+                  </div>
+                  {w.explanation && (
+                    <div style={{ marginTop: '0.25rem', color: '#475569', fontSize: '0.82rem' }}>
+                      {w.explanation}
+                    </div>
+                  )}
+                  {w.recommendations && w.recommendations.length > 0 && (
+                    <div style={{ marginTop: '0.45rem', display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center' }}>
+                      <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#1e3a8a' }}>
+                        Quick Backup Fill:
+                      </span>
+                      {w.recommendations.map((rec) => (
+                        <button
+                          key={rec.employeeId}
+                          className="btn btn-primary"
+                          style={{ padding: '0.22rem 0.6rem', fontSize: '0.75rem' }}
+                          disabled={busy}
+                          onClick={() =>
+                            handleApplyBackupRecommendation(rec.employeeId, w.date, w.brandProcessId)
+                          }
+                        >
+                          Assign {rec.name} ({rec.role}, {rec.currentLoad}/{rec.dailyCapacity})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               ))}
-            </ul>
+            </div>
           )}
         </div>
       )}
@@ -482,7 +743,7 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
                                   if (!bp) return null;
                                   return (
                                     <span key={bpId} className="bp-chip">
-                                      {bp.brand?.name?.slice(0, 4)}:{bp.process}
+                                      {bp.brand?.name?.slice(0, 5)}:{bp.process}
                                     </span>
                                   );
                                 })}
@@ -499,7 +760,7 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
 
           {/* Daily Brand-Process Coverage Matrix */}
           <div className="card">
-            <h2>Daily Brand-Process Coverage Verification ({month})</h2>
+            <h2>Daily Brand-Process Coverage Verification ({visibleBrandProcesses.length} processes)</h2>
             <div className="roster-grid-wrap">
               <table className="roster-table">
                 <thead>
@@ -514,7 +775,7 @@ export default function MonthlyRosterTab({ data, onRefreshSetup, onNotify }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {brandProcesses.map((bp) => (
+                  {visibleBrandProcesses.map((bp) => (
                     <tr key={bp._id}>
                       <td className="sticky-col">
                         <strong>{bp.brand?.name}</strong> — {bp.process}

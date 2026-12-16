@@ -25,7 +25,7 @@ router.get('/summary', async (req, res) => {
           .populate({ path: 'brandProcess', populate: { path: 'brand', select: 'name' } }),
         Holiday.find().sort({ date: 1 }),
         Leave.find().populate('employee', 'name').sort({ date: 1 }),
-        Roster.find().select('month status createdAt'),
+        Roster.find().select('month status podReviewed createdAt'),
       ]);
 
     res.json({
@@ -208,15 +208,97 @@ router.delete('/holidays/:id', async (req, res) => {
   }
 });
 
-// --- LEAVES & COMP-OFFS ---
+// --- LEAVES & COMP-OFFS (with Live Roster Auto-Sync) ---
 router.post('/leaves', async (req, res) => {
   try {
+    const { employee, date, type = 'leave' } = req.body;
     const leave = await Leave.findOneAndUpdate(
-      { employee: req.body.employee, date: req.body.date },
-      { type: req.body.type || 'leave', approved: req.body.approved !== false },
+      { employee, date },
+      { type, approved: req.body.approved !== false },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
-    res.status(201).json(leave);
+
+    // Auto-sync with existing monthly roster if present
+    let syncInfo = null;
+    const monthStr = date.slice(0, 7);
+    const roster = await Roster.findOne({ month: monthStr });
+
+    if (roster) {
+      const empEntry = roster.entries.find(
+        (e) => e.employee.toString() === employee.toString() && e.date === date
+      );
+
+      if (empEntry) {
+        const orphanedBps =
+          empEntry.status === 'work' ? [...(empEntry.brandProcessesCovered || [])] : [];
+        empEntry.status = type;
+        empEntry.brandProcessesCovered = [];
+
+        let reassignedCount = 0;
+
+        // Try to re-route orphaned brand-processes to available backup/primary staff
+        if (orphanedBps.length > 0) {
+          const [employees, brandProcesses, assignments] = await Promise.all([
+            Employee.find({ active: { $ne: false } }),
+            BrandProcess.find({ _id: { $in: orphanedBps } }),
+            Assignment.find({ brandProcess: { $in: orphanedBps } }),
+          ]);
+
+          const empMap = new Map(employees.map((e) => [e._id.toString(), e]));
+          const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
+
+          for (const bp of brandProcesses) {
+            const bpId = bp._id.toString();
+            let required = bp.minimumStaff || 1;
+            const dowOv = (bp.specialDayMinimums || []).find((s) => s.dayOfWeek === dow);
+            const dateOv = (bp.specialDayMinimums || []).find((s) => s.date === date);
+            if (dateOv) required = dateOv.minimumStaff;
+            else if (dowOv) required = dowOv.minimumStaff;
+
+            const currentCount = roster.entries.filter(
+              (e) =>
+                e.date === date &&
+                e.status === 'work' &&
+                (e.brandProcessesCovered || []).some((id) => id.toString() === bpId)
+            ).length;
+
+            if (currentCount < required) {
+              const eligible = assignments
+                .filter(
+                  (a) =>
+                    a.brandProcess.toString() === bpId &&
+                    a.employee.toString() !== employee.toString()
+                )
+                .sort((a, b) => (a.role === 'primary' ? -1 : 1));
+
+              for (const assign of eligible) {
+                const candId = assign.employee.toString();
+                const candEmp = empMap.get(candId);
+                const candCell = roster.entries.find(
+                  (e) => e.employee.toString() === candId && e.date === date
+                );
+                if (
+                  candEmp &&
+                  candCell &&
+                  candCell.status === 'work' &&
+                  (candCell.brandProcessesCovered || []).length < (candEmp.dailyCapacity || 4) &&
+                  !(candCell.brandProcessesCovered || []).some((id) => id.toString() === bpId)
+                ) {
+                  candCell.brandProcessesCovered.push(bp._id);
+                  reassignedCount++;
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        await roster.save();
+        syncInfo = { synced: true, month: monthStr, reassignedCount };
+      }
+    }
+
+    res.status(201).json({ leave, syncInfo });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -224,7 +306,23 @@ router.post('/leaves', async (req, res) => {
 
 router.delete('/leaves/:id', async (req, res) => {
   try {
-    await Leave.findByIdAndDelete(req.params.id);
+    const leave = await Leave.findByIdAndDelete(req.params.id);
+    if (leave) {
+      const monthStr = leave.date.slice(0, 7);
+      const [roster, isHoliday] = await Promise.all([
+        Roster.findOne({ month: monthStr }),
+        Holiday.exists({ date: leave.date }),
+      ]);
+      if (roster) {
+        const entry = roster.entries.find(
+          (e) => e.employee.toString() === leave.employee.toString() && e.date === leave.date
+        );
+        if (entry && (entry.status === 'leave' || entry.status === 'comp-off')) {
+          entry.status = isHoliday ? 'holiday' : 'work';
+          await roster.save();
+        }
+      }
+    }
     res.json({ success: true });
   } catch (err) {
     res.status(400).json({ error: err.message });

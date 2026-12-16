@@ -42,6 +42,29 @@ function getRequiredStaff(bp, dateStr, dayOfWeek) {
   return bp.minimumStaff || 1;
 }
 
+function getBrandName(bp, brandNameMap) {
+  if (bp.brand && typeof bp.brand === 'object' && bp.brand.name) return bp.brand.name;
+  return brandNameMap.get(bp.brand?.toString()) || 'Brand';
+}
+
+/**
+ * Helper to check consecutive workdays around a specific day index if `targetIdx` were 'work'.
+ */
+function wouldExceedSixConsecutive(empId, targetIdx, days, grid, trailingCount) {
+  let streak = trailingCount;
+  for (let i = 0; i < days.length; i++) {
+    const cell = grid.get(empId).get(days[i].date);
+    const isWork = i === targetIdx ? true : cell.status === 'work';
+    if (isWork) {
+      streak++;
+      if (streak > 6) return true;
+    } else {
+      streak = 0;
+    }
+  }
+  return false;
+}
+
 /**
  * Generates roster entries for a given month ('YYYY-MM').
  */
@@ -80,10 +103,10 @@ export function generateRosterEntries({
     }
   }
 
-  // Map assignments by brandProcess and by employee (both primary and all)
-  const bpAssignments = new Map(); // bpId -> { primary: empId[], backup: empId[] }
-  const empPrimaryBps = new Map(); // empId -> Set<bpId>
-  const empAllBps = new Map(); // empId -> Set<bpId>
+  // Map assignments by brandProcess and by employee
+  const bpAssignments = new Map();
+  const empPrimaryBps = new Map();
+  const empAllBps = new Map();
 
   for (const bp of brandProcesses) {
     bpAssignments.set(bp._id.toString(), { primary: [], backup: [] });
@@ -160,7 +183,7 @@ export function generateRosterEntries({
     grid.set(empId, empDays);
   }
 
-  // Helper: check if giving an employee an 'off' on `date` keeps ALL assigned processes (primary & backup) viable
+  // Helper: check if giving an employee an 'off' on `date` keeps all assigned processes viable
   function canSafelyTakeOff(empId, dateStr, dayOfWeek) {
     const isHoliday = holidaySet.has(dateStr);
     const assignedBps = empAllBps.get(empId) || new Set();
@@ -210,7 +233,6 @@ export function generateRosterEntries({
 
       const isPreferred = emp.preferredOffDay !== null && emp.preferredOffDay === d.dayOfWeek;
       const mustTakeOffForStreak = streak >= 6;
-      // For flexible employees (preferredOffDay === null), look for a safe off day between streak 4 and 6
       const flexibleWindow = emp.preferredOffDay === null && streak >= 4;
 
       if (mustTakeOffForStreak && !cell.locked) {
@@ -225,7 +247,6 @@ export function generateRosterEntries({
           streak = 0;
           continue;
         } else if (isPreferred) {
-          // Shift preferred off day up to 2 days ahead if needed for coverage
           for (let lookahead = 1; lookahead <= 2 && i + lookahead < days.length; lookahead++) {
             const futureDay = days[i + lookahead];
             const futureCell = empDays.get(futureDay.date);
@@ -260,10 +281,10 @@ export function generateRosterEntries({
     }
   }
 
-  for (const d of days) {
+  for (let dayIdx = 0; dayIdx < days.length; dayIdx++) {
+    const d = days[dayIdx];
     const isHoliday = holidaySet.has(d.date);
 
-    // Staff processes with fewer total eligible staff or higher minimums first
     const sortedBps = [...brandProcesses].sort((a, b) => {
       const reqB = getRequiredStaff(b, d.date, d.dayOfWeek);
       const reqA = getRequiredStaff(a, d.date, d.dayOfWeek);
@@ -299,12 +320,21 @@ export function generateRosterEntries({
             const cell = grid.get(empId).get(d.date);
             return { emp, empId, cell };
           })
-          .filter(({ emp, cell }) => {
+          .filter(({ emp, empId, cell }) => {
             if (!emp || !cell) return false;
             if (cell.locked) return false;
             if (cell.brandProcessesCovered.length >= (emp.dailyCapacity || 4)) return false;
             if (cell.status === 'work') return true;
-            if (allowHolidayCallIn && cell.status === 'holiday') return true;
+            if (allowHolidayCallIn && cell.status === 'holiday') {
+              // Ensure working this holiday does not push the employee past 6 consecutive days
+              return !wouldExceedSixConsecutive(
+                empId,
+                dayIdx,
+                days,
+                grid,
+                trailingStreak.get(empId) || 0
+              );
+            }
             return false;
           })
           .sort((a, b) => {
@@ -354,6 +384,40 @@ export function generateRosterEntries({
     }
   }
 
+  // Step D: Post-generation 6-day streak safety pass (catches any streak formed after holiday call-ins)
+  for (const emp of activeEmployees) {
+    const empId = emp._id.toString();
+    const empDays = grid.get(empId);
+    let streak = trailingStreak.get(empId) || 0;
+
+    for (let i = 0; i < days.length; i++) {
+      const d = days[i];
+      const cell = empDays.get(d.date);
+      if (cell.status === 'work') {
+        streak++;
+        if (streak > 6) {
+          // Find the safest unlocked day in this 7-day window [i-6 .. i] to convert to 'off'
+          for (let back = 0; back <= 6 && i - back >= 0; back++) {
+            const candidateDay = days[i - back];
+            const candidateCell = empDays.get(candidateDay.date);
+            if (!candidateCell.locked && candidateCell.status === 'work' && canSafelyTakeOff(empId, candidateDay.date, candidateDay.dayOfWeek)) {
+              candidateCell.status = 'off';
+              candidateCell.brandProcessesCovered = [];
+              // Recompute streak from start of month up to i
+              streak = trailingStreak.get(empId) || 0;
+              for (let k = 0; k <= i; k++) {
+                streak = empDays.get(days[k].date).status === 'work' ? streak + 1 : 0;
+              }
+              break;
+            }
+          }
+        }
+      } else {
+        streak = 0;
+      }
+    }
+  }
+
   const entries = [];
   for (const emp of activeEmployees) {
     const empId = emp._id.toString();
@@ -369,7 +433,8 @@ export function generateRosterEntries({
 }
 
 /**
- * Validates a roster against all hard constraints and soft preferences.
+ * Validates a roster and generates plain-English conflict explanations, impact summaries,
+ * and ranked backup resource recommendations.
  */
 export function validateRoster({
   month,
@@ -377,6 +442,7 @@ export function validateRoster({
   employees,
   brands = [],
   brandProcesses,
+  assignments = [],
   holidays,
   leaves,
   prevMonthEntries = [],
@@ -385,6 +451,7 @@ export function validateRoster({
   const days = getDaysInMonth(month);
   const holidaySet = new Set(holidays.map((h) => h.date));
   const brandNameMap = new Map(brands.map((b) => [b._id.toString(), b.name]));
+  const empMap = new Map(employees.map((e) => [e._id.toString(), e]));
 
   const leaveMap = new Map();
   for (const l of leaves) {
@@ -405,7 +472,60 @@ export function validateRoster({
     }
   }
 
-  // 1. Check daily brand-process minimum coverage
+  // Index assignments by brandProcess
+  const bpAssignMap = new Map();
+  for (const bp of brandProcesses) bpAssignMap.set(bp._id.toString(), []);
+  for (const a of assignments) {
+    const bpId = a.brandProcess.toString();
+    if (bpAssignMap.has(bpId)) {
+      bpAssignMap.get(bpId).push({
+        employeeId: a.employee.toString(),
+        role: a.role,
+      });
+    }
+  }
+
+  // Helper: find eligible replacement employees for a brandProcess on a specific date
+  function findReplacementCandidates(bpId, dateStr) {
+    const assigned = bpAssignMap.get(bpId) || [];
+    const candidates = [];
+
+    for (const { employeeId, role } of assigned) {
+      const emp = empMap.get(employeeId);
+      if (!emp || emp.active === false) continue;
+      const cell = cellMap.get(`${employeeId}_${dateStr}`);
+      if (!cell) continue;
+
+      const alreadyCovering =
+        cell.status === 'work' &&
+        (cell.brandProcessesCovered || []).some((id) => id.toString() === bpId);
+      if (alreadyCovering) continue;
+
+      const load = (cell.brandProcessesCovered || []).length;
+      const cap = emp.dailyCapacity || 4;
+      if (cell.status === 'work' && load >= cap) continue;
+      if (cell.status === 'leave' || cell.status === 'comp-off') continue;
+
+      candidates.push({
+        employeeId,
+        name: emp.name,
+        role,
+        currentStatus: cell.status,
+        currentLoad: load,
+        dailyCapacity: cap,
+      });
+    }
+
+    // Sort: working staff with spare capacity first, then primary over backup, then weekly-off/holiday call-in
+    return candidates.sort((a, b) => {
+      if (a.currentStatus === 'work' && b.currentStatus !== 'work') return -1;
+      if (b.currentStatus === 'work' && a.currentStatus !== 'work') return 1;
+      if (a.role !== b.role) return a.role === 'primary' ? -1 : 1;
+      return a.currentLoad - b.currentLoad;
+    });
+  }
+
+  // 1. Check daily brand-process minimum coverage with root-cause & backup recommendations
   for (const d of days) {
     const isHoliday = holidaySet.has(d.date);
     const dayEntries = entriesByDate.get(d.date) || [];
@@ -421,16 +541,39 @@ export function validateRoster({
       ).length;
 
       if (actual < required) {
-        const bName =
-          (bp.brand && typeof bp.brand === 'object' ? bp.brand.name : null) ||
-          brandNameMap.get(bp.brand?.toString()) ||
-          'Brand';
+        const bName = getBrandName(bp, brandNameMap);
+
+        // Identify why assigned staff aren't covering this process today
+        const absentReasons = (bpAssignMap.get(bpId) || [])
+          .map(({ employeeId, role }) => {
+            const emp = empMap.get(employeeId);
+            const cell = cellMap.get(`${employeeId}_${d.date}`);
+            if (!emp || !cell) return null;
+            if (cell.status !== 'work') {
+              return `${emp.name} (${role}) is on ${cell.status}`;
+            }
+            return null;
+          })
+          .filter(Boolean);
+
+        const replacements = findReplacementCandidates(bpId, d.date);
+        const topSuggestion = replacements[0]
+          ? `Assign ${replacements[0].name} (${replacements[0].role}, currently ${replacements[0].currentStatus} with ${replacements[0].currentLoad}/${replacements[0].dailyCapacity} load).`
+          : 'No eligible backup is free; add a backup assignment or override an off-day.';
+
+        const causeText =
+          absentReasons.length > 0
+            ? `Triggered because ${absentReasons.join('; ')}.`
+            : 'Insufficient staff were scheduled onto this process.';
+
         warnings.push({
           type: 'UNDERSTAFFED',
           severity: 'error',
           date: d.date,
           brandProcessId: bpId,
           message: `${bName} (${bp.process}) on ${d.date} has ${actual}/${required} staff assigned.`,
+          explanation: `${causeText} Impact: SLA coverage gap for ${bName} ${bp.process}. Recommended fix: ${topSuggestion}`,
+          recommendations: replacements,
         });
       }
     }
@@ -462,6 +605,7 @@ export function validateRoster({
           date: d.date,
           employeeId: empId,
           message: `${emp.name} is scheduled to work on ${d.date} despite an approved ${approvedLeaveType}.`,
+          explanation: `Conflict: ${emp.name} has an approved ${approvedLeaveType} on ${d.date}. Impact: Policy violation if scheduled. Recommended fix: Switch ${emp.name}'s cell to '${approvedLeaveType}' and route their processes to a backup.`,
         });
       }
 
@@ -474,6 +618,7 @@ export function validateRoster({
             date: d.date,
             employeeId: empId,
             message: `${emp.name} has worked ${consecutiveWork} consecutive days as of ${d.date} (max 6 allowed).`,
+            explanation: `Fatigue Rule Breach: ${emp.name} has worked ${consecutiveWork} days without a rest day. Recommended fix: Convert one shift in this 7-day stretch to Weekly Off and assign a backup.`,
           });
         }
       } else {
@@ -489,6 +634,7 @@ export function validateRoster({
           date: d.date,
           employeeId: empId,
           message: `${emp.name} is assigned ${load} overlapping processes on ${d.date} (daily capacity: ${cap}).`,
+          explanation: `Overlapping Responsibilities: ${emp.name} is handling ${load} processes simultaneously (limit: ${cap}). Impact: Risk of dropped SLAs across assigned brands. Recommended fix: Move ${load - cap} process(es) to a backup team member.`,
         });
       }
 
