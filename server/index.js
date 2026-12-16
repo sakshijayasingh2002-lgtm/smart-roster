@@ -2,6 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import setupRoutes from './routes/setupRoutes.js';
 
 dotenv.config();
 
@@ -33,6 +34,8 @@ app.get('/api/health', (req, res) => {
     dbState: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
   });
 });
+
+app.use('/api/setup', setupRoutes);
 
 mongoose
   .connect(process.env.MONGO_URI)
