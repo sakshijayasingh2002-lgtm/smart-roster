@@ -7,6 +7,7 @@ import Assignment from '../models/Assignment.js';
 import Holiday from '../models/Holiday.js';
 import Leave from '../models/Leave.js';
 import Roster from '../models/Roster.js';
+import { seedDatabase } from '../seedData.js';
 
 const router = express.Router();
 
@@ -101,6 +102,20 @@ router.post('/verify-models', async (req, res) => {
     res.json({
       success: true,
       message: 'All 8 data models created, validated, read, and cleaned up successfully!',
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Seed / Reset sample data endpoint (useful for local & live demo resets)
+router.post('/seed', async (req, res) => {
+  try {
+    const counts = await seedDatabase();
+    res.json({
+      success: true,
+      message: 'Sample data seeded successfully!',
+      counts,
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
