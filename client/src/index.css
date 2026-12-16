@@ -162,3 +162,97 @@ th {
 .badge-amber { background: #fef3c7; color: #92400e; }
 .badge-red { background: #fee2e2; color: #991b1b; }
 .badge-gray { background: #f1f5f9; color: #475569; }
+
+/* --- Step 7: Monthly Roster Grid & Cell Editor --- */
+.roster-grid-wrap {
+  overflow-x: auto;
+  max-height: 68vh;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+
+.roster-table th,
+.roster-table td {
+  padding: 0.4rem 0.45rem;
+  border: 1px solid #e2e8f0;
+  font-size: 0.78rem;
+  vertical-align: top;
+}
+
+.roster-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #f8fafc;
+  text-align: center;
+  min-width: 78px;
+}
+
+.roster-table th.sticky-col,
+.roster-table td.sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: #ffffff;
+  min-width: 170px;
+  max-width: 170px;
+  box-shadow: 2px 0 4px rgba(0, 0, 0, 0.04);
+}
+
+.roster-table thead th.sticky-col {
+  z-index: 4;
+  background: #f8fafc;
+}
+
+.roster-cell {
+  cursor: pointer;
+  transition: filter 0.12s ease;
+  min-height: 54px;
+}
+
+.roster-cell:hover {
+  filter: brightness(0.95);
+}
+
+.cell-work { background: #eff6ff; color: #1e3a8a; }
+.cell-off { background: #f1f5f9; color: #475569; }
+.cell-leave { background: #fef2f2; color: #991b1b; }
+.cell-comp-off { background: #fffbeb; color: #92400e; }
+.cell-holiday { background: #f5f3ff; color: #5b21b6; }
+
+.cell-error-ring {
+  outline: 2px solid #dc2626;
+  outline-offset: -2px;
+}
+
+.bp-chip {
+  display: inline-block;
+  background: #dbeafe;
+  color: #1e40af;
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  margin: 1px 2px 1px 0;
+  white-space: nowrap;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  padding: 1rem;
+}
+
+.modal-card {
+  background: #ffffff;
+  border-radius: 12px;
+  max-width: 500px;
+  width: 100%;
+  padding: 1.5rem;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.15);
+}

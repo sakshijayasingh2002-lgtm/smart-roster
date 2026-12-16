@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch } from './api';
+import MonthlyRosterTab from './components/MonthlyRosterTab';
 import EmployeesPodsTab from './components/EmployeesPodsTab';
 import BrandsProcessesTab from './components/BrandsProcessesTab';
 import AssignmentsTab from './components/AssignmentsTab';
@@ -14,7 +15,7 @@ const TABS = [
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('employees');
+  const [activeTab, setActiveTab] = useState('roster');
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
@@ -103,13 +104,11 @@ export default function App() {
         ) : (
           <>
             {activeTab === 'roster' && (
-              <div className="card">
-                <h2>Monthly Roster Grid (Coming Next in Step 7)</h2>
-                <p style={{ color: '#475569', fontSize: '0.9rem' }}>
-                  All setup screens are ready. In Step 7, we will wire up the interactive December 2026
-                  Roster Grid, cell click-to-edit drawer, live validation panel, and brand coverage matrix here.
-                </p>
-              </div>
+              <MonthlyRosterTab
+                data={summary.data}
+                onRefreshSetup={loadSummary}
+                onNotify={notify}
+              />
             )}
             {activeTab === 'employees' && (
               <EmployeesPodsTab data={summary.data} onRefresh={loadSummary} onNotify={notify} />
