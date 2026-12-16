@@ -11,15 +11,15 @@ import { seedDatabase } from '../seedData.js';
 
 const router = express.Router();
 
-// Quick summary endpoint to verify all 8 collections
+// Get full summary across all collections
 router.get('/summary', async (req, res) => {
   try {
     const [pods, employees, brands, brandProcesses, assignments, holidays, leaves, rosters] =
       await Promise.all([
-        Pod.find().populate('lead', 'name'),
-        Employee.find().populate('pod', 'name'),
-        Brand.find(),
-        BrandProcess.find().populate('brand', 'name'),
+        Pod.find().populate('lead', 'name').sort({ name: 1 }),
+        Employee.find().populate('pod', 'name').sort({ name: 1 }),
+        Brand.find().sort({ name: 1 }),
+        BrandProcess.find().populate('brand', 'name').sort({ process: 1 }),
         Assignment.find()
           .populate('employee', 'name')
           .populate({ path: 'brandProcess', populate: { path: 'brand', select: 'name' } }),
@@ -46,79 +46,188 @@ router.get('/summary', async (req, res) => {
   }
 });
 
-// Test endpoint that inserts & reads 1 record of each model, then cleans up
-router.post('/verify-models', async (req, res) => {
+// Seed / Reset sample data
+router.post('/seed', async (req, res) => {
   try {
-    const pod = await Pod.create({ name: '__Test Pod__' });
-    const emp = await Employee.create({ name: '__Test Employee__', pod: pod._id, preferredOffDay: 0 });
-    pod.lead = emp._id;
-    await pod.save();
-
-    const brand = await Brand.create({ name: '__Test Brand__' });
-    const bp = await BrandProcess.create({
-      brand: brand._id,
-      process: 'CS',
-      calendar: 'every_day',
-      minimumStaff: 1,
-    });
-    const assignment = await Assignment.create({
-      employee: emp._id,
-      brandProcess: bp._id,
-      role: 'primary',
-    });
-    const holiday = await Holiday.create({ date: '2099-01-01', name: '__Test Holiday__' });
-    const leave = await Leave.create({
-      employee: emp._id,
-      date: '2099-01-02',
-      type: 'leave',
-      approved: true,
-    });
-    const roster = await Roster.create({
-      month: '2099-01',
-      status: 'draft',
-      entries: [
-        {
-          employee: emp._id,
-          date: '2099-01-03',
-          status: 'work',
-          brandProcessesCovered: [bp._id],
-          locked: false,
-        },
-      ],
-    });
-
-    // Clean up test records so DB stays spotless for Step 4 seeding
-    await Promise.all([
-      Pod.deleteOne({ _id: pod._id }),
-      Employee.deleteOne({ _id: emp._id }),
-      Brand.deleteOne({ _id: brand._id }),
-      BrandProcess.deleteOne({ _id: bp._id }),
-      Assignment.deleteOne({ _id: assignment._id }),
-      Holiday.deleteOne({ _id: holiday._id }),
-      Leave.deleteOne({ _id: leave._id }),
-      Roster.deleteOne({ _id: roster._id }),
-    ]);
-
-    res.json({
-      success: true,
-      message: 'All 8 data models created, validated, read, and cleaned up successfully!',
-    });
+    const counts = await seedDatabase();
+    res.json({ success: true, message: 'Sample data seeded successfully!', counts });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// Seed / Reset sample data endpoint (useful for local & live demo resets)
-router.post('/seed', async (req, res) => {
+// --- PODS ---
+router.post('/pods', async (req, res) => {
   try {
-    const counts = await seedDatabase();
-    res.json({
-      success: true,
-      message: 'Sample data seeded successfully!',
-      counts,
-    });
+    const pod = await Pod.create(req.body);
+    res.status(201).json(pod);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.patch('/pods/:id', async (req, res) => {
+  try {
+    const pod = await Pod.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    res.json(pod);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/pods/:id', async (req, res) => {
+  try {
+    await Pod.findByIdAndDelete(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- EMPLOYEES ---
+router.post('/employees', async (req, res) => {
+  try {
+    const emp = await Employee.create(req.body);
+    res.status(201).json(emp);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.patch('/employees/:id', async (req, res) => {
+  try {
+    const emp = await Employee.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    res.json(emp);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/employees/:id', async (req, res) => {
+  try {
+    await Assignment.deleteMany({ employee: req.params.id });
+    await Leave.deleteMany({ employee: req.params.id });
+    await Employee.findByIdAndDelete(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- BRANDS ---
+router.post('/brands', async (req, res) => {
+  try {
+    const brand = await Brand.create(req.body);
+    res.status(201).json(brand);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/brands/:id', async (req, res) => {
+  try {
+    const bps = await BrandProcess.find({ brand: req.params.id });
+    const bpIds = bps.map((b) => b._id);
+    await Assignment.deleteMany({ brandProcess: { $in: bpIds } });
+    await BrandProcess.deleteMany({ brand: req.params.id });
+    await Brand.findByIdAndDelete(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- BRAND PROCESSES ---
+router.post('/brand-processes', async (req, res) => {
+  try {
+    const bp = await BrandProcess.create(req.body);
+    res.status(201).json(bp);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.patch('/brand-processes/:id', async (req, res) => {
+  try {
+    const bp = await BrandProcess.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    res.json(bp);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/brand-processes/:id', async (req, res) => {
+  try {
+    await Assignment.deleteMany({ brandProcess: req.params.id });
+    await BrandProcess.findByIdAndDelete(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- ASSIGNMENTS ---
+router.post('/assignments', async (req, res) => {
+  try {
+    const assignment = await Assignment.findOneAndUpdate(
+      { employee: req.body.employee, brandProcess: req.body.brandProcess },
+      { role: req.body.role || 'primary' },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    res.status(201).json(assignment);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/assignments/:id', async (req, res) => {
+  try {
+    await Assignment.findByIdAndDelete(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- HOLIDAYS ---
+router.post('/holidays', async (req, res) => {
+  try {
+    const holiday = await Holiday.create(req.body);
+    res.status(201).json(holiday);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/holidays/:id', async (req, res) => {
+  try {
+    await Holiday.findByIdAndDelete(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// --- LEAVES & COMP-OFFS ---
+router.post('/leaves', async (req, res) => {
+  try {
+    const leave = await Leave.findOneAndUpdate(
+      { employee: req.body.employee, date: req.body.date },
+      { type: req.body.type || 'leave', approved: req.body.approved !== false },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    res.status(201).json(leave);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/leaves/:id', async (req, res) => {
+  try {
+    await Leave.findByIdAndDelete(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 
