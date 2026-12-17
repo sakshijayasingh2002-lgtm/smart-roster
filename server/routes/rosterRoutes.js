@@ -155,19 +155,23 @@ router.patch('/:month/entry', async (req, res) => {
 
 // Publish or unpublish a roster
 // Toggle Pod Lead review sign-off
-router.post('/:month/pod-review', async (req, res) => {
+// Toggle roster status between draft and published
+router.post('/:month/publish', async (req, res) => {
   try {
     const { month } = req.params;
-    const { podReviewed = true } = req.body;
+    const { status = 'published' } = req.body;
+    if (!['draft', 'published'].includes(status)) {
+      return res.status(400).json({ error: 'Status must be draft or published' });
+    }
     const roster = await Roster.findOneAndUpdate(
       { month },
-      { podReviewed },
+      { status },
       { new: true }
     );
     if (!roster) {
       return res.status(404).json({ error: `No roster found for ${month}` });
     }
-    res.json({ success: true, month: roster.month, podReviewed: roster.podReviewed });
+    res.json({ success: true, month: roster.month, status: roster.status });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
